@@ -27,6 +27,8 @@ STR_REGION = None  # (x, y, width, height)
 DEX_REGION = None  # (x, y, width, height)
 INT_REGION = None  # (x, y, width, height)
 LUK_REGION = None  # (x, y, width, height)
+SCREEN_SCALE_X = None  # Display scaling factor
+SCREEN_SCALE_Y = None  # Display scaling factor
 
 TARGET_STAT_1 = None
 TARGET_STAT_2 = None
@@ -143,6 +145,8 @@ def find_generate_button(panel_img):
 
 def setup_coordinates():
     """Fully automatic setup - finds the stat panel on screen"""
+    global SCREEN_SCALE_X, SCREEN_SCALE_Y
+
     print("=== MapleStory Stat Roller Setup ===\n")
 
     print("Make sure the MapleStory Worlds stat panel is visible on screen...")
@@ -170,6 +174,11 @@ def setup_coordinates():
     screenshot_width, screenshot_height = screenshot.size
     scale_x = screenshot_width / logical_width
     scale_y = screenshot_height / logical_height
+
+    # Store scaling factors globally
+    SCREEN_SCALE_X = scale_x
+    SCREEN_SCALE_Y = scale_y
+
     print(f"Display scaling detected: {scale_x}x (screenshot: {screenshot_width}x{screenshot_height}, logical: {logical_width}x{logical_height})\n")
 
     # Convert to cv2 format and search for the panel
