@@ -240,7 +240,7 @@ def setup_coordinates():
     return dice_button, str_region, dex_region, int_region, luk_region
 
 
-def extract_number(screenshot, region, debug_name=""):
+def extract_number(screenshot, region, debug_name="", attempt=0):
     """Extract number from a region of the screenshot using OCR"""
     cropped = screenshot.crop((
         region[0],
@@ -250,32 +250,57 @@ def extract_number(screenshot, region, debug_name=""):
     ))
 
     # Save for debugging
-    cropped.save(f"debug_{debug_name}_{time.time()}.png")
+    cropped.save(f"debug_attempt{attempt}_{debug_name}.png")
 
     # Try preprocessing for better OCR
-    # Convert to grayscale and increase contrast
+    # Convert to grayscale
     cropped = cropped.convert('L')
 
-    # Scale up 3x for better OCR
-    cropped = cropped.resize((cropped.width * 3, cropped.height * 3), Image.LANCZOS)
+    # Apply binary threshold - convert to pure black and white
+    import numpy as np
+    img_array = np.array(cropped)
+
+    # Better threshold - darker text
+    threshold = 140  # Higher = more aggressive
+    img_array = np.where(img_array < threshold, 0, 255).astype(np.uint8)
+    cropped = Image.fromarray(img_array)
+
+    # Scale up 5x for better OCR
+    cropped = cropped.resize((cropped.width * 5, cropped.height * 5), Image.NEAREST)
 
     # Save processed version
-    cropped.save(f"debug_{debug_name}_processed_{time.time()}.png")
+    cropped.save(f"debug_attempt{attempt}_{debug_name}_processed.png")
 
     # Use pytesseract to extract text - try different PSM modes
-    for psm in [7, 8, 10]:
-        text = pytesseract.image_to_string(
-            cropped,
-            config=f'--psm {psm} -c tesseract_char_whitelist=0123456789'
-        ).strip()
+    debug_results = []
+    # Try more PSM modes and different configs
+    psm_configs = [
+        (7, '--psm 7 -c tesseract_char_whitelist=0123456789'),
+        (10, '--psm 10 -c tesseract_char_whitelist=0123456789'),
+        (8, '--psm 8 -c tesseract_char_whitelist=0123456789'),
+        (6, '--psm 6 -c tesseract_char_whitelist=0123456789'),
+        (13, '--psm 13 -c tesseract_char_whitelist=0123456789'),
+        (7, '--psm 7 --oem 1 -c tesseract_char_whitelist=0123456789'),  # Try LSTM mode
+    ]
 
-        # Extract first number found
+    for psm, config in psm_configs:
+        text = pytesseract.image_to_string(cropped, config=config).strip()
+
+        debug_results.append(f"PSM{psm}:'{text}'")
+
+        # Extract all numbers found
         numbers = re.findall(r'\d+', text)
         if numbers:
-            # Return only single digit numbers (4-9)
+            # Return first number found (trust OCR)
             num = int(numbers[0])
-            if 4 <= num <= 9:
+            # Only reject obviously wrong values (like 0, 1, 2, 3, or > 13)
+            if 4 <= num <= 13:
                 return num
+            # If we got an invalid number, try next PSM mode
+
+    # Debug output when OCR completely fails
+    if attempt > 0:
+        print(f"    [OCR FAILED {debug_name}] {' | '.join(debug_results)}")
 
     return None
 
@@ -291,15 +316,15 @@ def focus_maplestory():
     time.sleep(0.2)  # Small delay to ensure window is focused
 
 
-def check_stats(str_region, dex_region, int_region, luk_region):
+def check_stats(str_region, dex_region, int_region, luk_region, attempt=0):
     """Capture screen and check current STR, DEX, INT, and LUK values"""
     focus_maplestory()
     screenshot = pyautogui.screenshot()
 
-    str_value = extract_number(screenshot, str_region, "STR")
-    dex_value = extract_number(screenshot, dex_region, "DEX")
-    int_value = extract_number(screenshot, int_region, "INT")
-    luk_value = extract_number(screenshot, luk_region, "LUK")
+    str_value = extract_number(screenshot, str_region, "STR", attempt)
+    dex_value = extract_number(screenshot, dex_region, "DEX", attempt)
+    int_value = extract_number(screenshot, int_region, "INT", attempt)
+    luk_value = extract_number(screenshot, luk_region, "LUK", attempt)
 
     return str_value, dex_value, int_value, luk_value
 
@@ -376,6 +401,7 @@ def main():
 
     attempts = 0
     none_count = 0
+    total_ocr_failures = 0
 
     try:
         while True:
@@ -404,16 +430,20 @@ def main():
             time.sleep(CLICK_DELAY)  # Wait for animation
 
             # Check current stats
-            str_value, dex_value, int_value, luk_value = check_stats(STR_REGION, DEX_REGION, INT_REGION, LUK_REGION)
+            str_value, dex_value, int_value, luk_value = check_stats(STR_REGION, DEX_REGION, INT_REGION, LUK_REGION, attempts)
 
             print(f"Attempt {attempts}: STR={str_value}, DEX={dex_value}, INT={int_value}, LUK={luk_value}")
 
-            # Check if OCR is failing
+            # Check if OCR is failing - just skip this attempt if any stat is None
             if str_value is None or dex_value is None or int_value is None or luk_value is None:
                 none_count += 1
-                if none_count >= 3:
-                    print(f"\n❌ ERROR: Failed to read stats 3 times in a row. Check your region selection or debug images.")
+                total_ocr_failures += 1
+                if none_count >= 5:  # Increased tolerance
+                    print(f"\n❌ ERROR: Failed to read stats 5 times in a row. Check your region selection or debug images.")
+                    print(f"Total OCR failures: {total_ocr_failures}/{attempts} attempts ({total_ocr_failures/attempts*100:.1f}%)")
                     break
+                # Skip to next attempt without checking target
+                continue
             else:
                 none_count = 0  # Reset counter if we get valid values
 
@@ -428,14 +458,18 @@ def main():
             if stat_values.get(STAT_1_NAME) == TARGET_STAT_1 and stat_values.get(STAT_2_NAME) == TARGET_STAT_2:
                 print(f"\n🎉 SUCCESS! Found {STAT_1_NAME}={TARGET_STAT_1} and {STAT_2_NAME}={TARGET_STAT_2} after {attempts} attempts!")
                 print(f"Final stats: STR={str_value}, DEX={dex_value}, INT={int_value}, LUK={luk_value}")
+                print(f"Total OCR failures: {total_ocr_failures}/{attempts} attempts ({total_ocr_failures/attempts*100:.1f}%)")
                 break
 
     except KeyboardInterrupt:
         print(f"\n\nStopped by user after {attempts} attempts.")
+        print(f"Total OCR failures: {total_ocr_failures}/{attempts} attempts ({total_ocr_failures/attempts*100:.1f}%)")
     except pyautogui.FailSafeException:
         print(f"\n\n🛑 Stopped by failsafe (mouse in corner) after {attempts} attempts.")
+        print(f"Total OCR failures: {total_ocr_failures}/{attempts} attempts ({total_ocr_failures/attempts*100:.1f}%)")
     except Exception as e:
         print(f"\n\nError occurred: {e}")
+        print(f"Total OCR failures: {total_ocr_failures}/{attempts} attempts ({total_ocr_failures/attempts*100:.1f}%)")
 
 
 if __name__ == "__main__":
