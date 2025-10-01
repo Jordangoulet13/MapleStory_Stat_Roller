@@ -14,6 +14,12 @@ import subprocess
 import cv2
 import numpy as np
 from pynput import keyboard
+import warnings
+warnings.filterwarnings('ignore')
+import easyocr
+
+# Initialize EasyOCR reader (only once, globally)
+easy_reader = None
 
 # Configuration
 DICE_BUTTON_COORDS = None  # Will be set by user
@@ -35,6 +41,7 @@ def on_press(key):
     """Handle ESC key press to stop script"""
     global stop_script
     if key == keyboard.Key.esc:
+        focus_terminal()
         print("\n\n🛑 ESC pressed - stopping script...")
         stop_script = True
         return False  # Stop listener
@@ -298,7 +305,29 @@ def extract_number(screenshot, region, debug_name="", attempt=0):
                 return num
             # If we got an invalid number, try next PSM mode
 
-    # Debug output when OCR completely fails
+    # If tesseract failed, try EasyOCR as fallback
+    global easy_reader
+    if easy_reader is None:
+        easy_reader = easyocr.Reader(['en'], gpu=False)
+
+    try:
+        # EasyOCR expects numpy array
+        img_array = np.array(cropped)
+        results = easy_reader.readtext(img_array, allowlist='0123456789', detail=0)
+
+        if results:
+            text = results[0]
+            numbers = re.findall(r'\d+', text)
+            if numbers:
+                num = int(numbers[0])
+                if 4 <= num <= 13:
+                    if attempt > 0:
+                        print(f"    [EasyOCR rescued {debug_name}] Got: {num}")
+                    return num
+    except Exception as e:
+        pass
+
+    # Debug output when both OCR engines fail
     if attempt > 0:
         print(f"    [OCR FAILED {debug_name}] {' | '.join(debug_results)}")
 
@@ -314,6 +343,21 @@ def focus_maplestory():
     '''
     subprocess.run(['osascript', '-e', script])
     time.sleep(0.2)  # Small delay to ensure window is focused
+
+
+def focus_terminal():
+    """Bring terminal window back to front"""
+    # Detect which terminal is running
+    script = '''
+    tell application "System Events"
+        if exists process "iTerm2" then
+            set frontmost of process "iTerm2" to true
+        else if exists process "Terminal" then
+            set frontmost of process "Terminal" to true
+        end if
+    end tell
+    '''
+    subprocess.run(['osascript', '-e', script])
 
 
 def check_stats(str_region, dex_region, int_region, luk_region, attempt=0):
@@ -419,6 +463,11 @@ def main():
                 print(f"\n\n🛑 Stopped by failsafe (mouse in corner) after {attempts} attempts.")
                 return
 
+            # Check if ESC was pressed before clicking
+            if stop_script:
+                print(f"Stopped after {attempts} attempts.")
+                break
+
             # Focus the game window before clicking
             focus_maplestory()
             time.sleep(0.2)
@@ -427,6 +476,13 @@ def main():
             pyautogui.moveTo(DICE_BUTTON_COORDS[0], DICE_BUTTON_COORDS[1], duration=0.1)
             time.sleep(0.1)
             pyautogui.click()
+
+            # Check if ESC was pressed during click
+            if stop_script:
+                focus_terminal()
+                print(f"Stopped after {attempts} attempts.")
+                break
+
             time.sleep(CLICK_DELAY)  # Wait for animation
 
             # Check current stats
@@ -456,6 +512,7 @@ def main():
             }
 
             if stat_values.get(STAT_1_NAME) == TARGET_STAT_1 and stat_values.get(STAT_2_NAME) == TARGET_STAT_2:
+                focus_terminal()
                 print(f"\n🎉 SUCCESS! Found {STAT_1_NAME}={TARGET_STAT_1} and {STAT_2_NAME}={TARGET_STAT_2} after {attempts} attempts!")
                 print(f"Final stats: STR={str_value}, DEX={dex_value}, INT={int_value}, LUK={luk_value}")
                 print(f"Total OCR failures: {total_ocr_failures}/{attempts} attempts ({total_ocr_failures/attempts*100:.1f}%)")
